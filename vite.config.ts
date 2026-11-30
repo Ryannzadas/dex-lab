@@ -13,7 +13,7 @@ export default defineConfig({
     // App instalável: ícone na tela inicial e uso sem internet para o que já foi visto.
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['favicon.svg', 'favicon.ico', 'apple-touch-icon-180x180.png', 'hydra-labs-selo-*.svg'],
+      includeAssets: ['favicon.svg', 'logo.svg', 'favicon.ico', 'apple-touch-icon-180x180.png', 'hydra-labs-selo-*.svg'],
       manifest: {
         name: 'Dex Lab · montador de time e comparador',
         short_name: 'Dex Lab',

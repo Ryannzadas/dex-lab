@@ -155,7 +155,7 @@ function render(card: Card, origin: string): Node {
     h(
       "div",
       { width: INNER, alignItems: "center", justifyContent: "space-between" },
-      h("div", { alignItems: "center", gap: 14 }, img(`${origin}/favicon.svg`, { width: 48, height: 48 }), h("div", { fontSize: 34, fontWeight: 700 }, "Dex Lab")),
+      h("div", { alignItems: "center", gap: 14 }, img(`${origin}/logo.svg`, { width: 48, height: 48 }), h("div", { fontSize: 34, fontWeight: 700 }, "Dex Lab")),
       h("div", { fontSize: 24, color: MUTED }, "dex-lab.vercel.app"),
     ),
     h(

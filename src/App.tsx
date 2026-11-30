@@ -327,7 +327,7 @@ function Toolbar({
           className="flex shrink-0 items-center gap-2 rounded-2xl border border-line bg-surface p-1 shadow-sm backdrop-blur-xl sm:pr-3.5"
           aria-label="Dex Lab, ir para o início"
         >
-          <img src="/favicon.svg" alt="" width={36} height={36} className="size-8 sm:size-9" />
+          <img src="/logo.svg" alt="" width={36} height={36} className="size-8 sm:size-9" />
           <span className="hidden font-display text-lg font-bold tracking-tight sm:inline">Dex Lab</span>
         </button>
 
