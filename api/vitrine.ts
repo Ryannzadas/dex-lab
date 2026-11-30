@@ -3,6 +3,7 @@ import { json, PROJECT_ID, tokenOf } from "./_auth.js";
 import { isOffensive } from "./_filtro.js";
 import { isHidden, loadModeration } from "./_moderacao.js";
 import { getRedis } from "./_redis.js";
+import { fotoSegura, ipDe, limitar, travado } from "./_seguranca.js";
 
 /**
  * /api/vitrine — times públicos de todos os perfis (os que cada pessoa marcou no perfil público).
@@ -44,7 +45,6 @@ async function entryId(uid: string, teamId: string) {
   return Array.from(new Uint8Array(digest).slice(0, 9), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-const ipOf = (request: Request) => (request.headers.get("x-forwarded-for") ?? "anon").split(",")[0].trim();
 
 export async function GET(request: Request) {
   const redis = getRedis();
@@ -98,7 +98,7 @@ export async function GET(request: Request) {
       id: ids[i],
       handle: f.profile.handle,
       name: f.profile.name,
-      photo: f.profile.photo,
+      photo: fotoSegura(f.profile.photo, new URL(request.url).host),
       team: { name: f.team.name, game: f.team.game ?? null, members: f.team.members },
       curtidas: numbers[i * 2] ?? 0,
       copias: Number(copies?.[ids[i]] ?? 0),
@@ -115,6 +115,9 @@ function cached(body: unknown) {
 export async function POST(request: Request) {
   const redis = getRedis();
   if (!redis || !PROJECT_ID) return json({ erro: "Vitrine não configurada." }, 503);
+  const token = await tokenOf(request);
+  const parado = travado() ?? (await limitar(redis, "vitrine", token?.uid ?? ipDe(request), 120, 3600));
+  if (parado) return parado;
 
   let body: { acao?: unknown; handle?: unknown; id?: unknown; motivo?: unknown };
   try {
@@ -135,7 +138,6 @@ export async function POST(request: Request) {
   const teamId = profile!.teams[at];
 
   if (body.acao === "curtir") {
-    const token = await tokenOf(request);
     if (!token) return json({ erro: "Entre com sua conta para curtir." }, 401);
     if (token.uid === owner) return json({ erro: "Esse time é seu." }, 400);
     const already = (await redis.sismember(K.likes(id), token.uid)) === 1;
@@ -146,17 +148,20 @@ export async function POST(request: Request) {
 
   if (body.acao === "copiar") {
     // Conta uma cópia por pessoa (conta ou endereço) por dia.
-    const who = (await tokenOf(request))?.uid ?? ipOf(request);
+    const who = token?.uid ?? ipDe(request);
     if (await redis.set(K.copied(who, id), 1, { nx: true, ex: DAY })) await redis.hincrby(K.copies, id, 1);
     return json({ ok: true });
   }
 
   if (body.acao === "denunciar") {
     const motivo = ["ofensivo", "spam", "outro"].includes(String(body.motivo)) ? String(body.motivo) : "outro";
-    const who = (await tokenOf(request))?.uid ?? ipOf(request);
-    const isNew = (await redis.sadd(K.reporters(id), who)) === 1;
+    // Só denúncia de conta conta para esconder o time sozinho (sem login, dá para trocar de internet e denunciar de novo).
+    // Sem login, a denúncia vai só para a lista do painel, uma por internet por dia.
+    const isNew = token
+      ? (await redis.sadd(K.reporters(id), token.uid)) === 1
+      : !!(await redis.set(`dexlab:denuncia-anonima:${ipDe(request)}:${id}`, 1, { nx: true, ex: DAY }));
     if (isNew) {
-      await redis.lpush(K.reports, JSON.stringify({ id, handle, time: teamId, motivo, em: new Date().toISOString() }));
+      await redis.lpush(K.reports, JSON.stringify({ id, handle, time: teamId, motivo, conta: !!token, em: new Date().toISOString() }));
       await redis.ltrim(K.reports, 0, 499);
     }
     return json({ ok: true });

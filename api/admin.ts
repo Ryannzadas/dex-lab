@@ -2,6 +2,7 @@ import type { SyncData } from "../src/lib/sync-merge.js";
 import { adminEmails, isAdmin, json, PROJECT_ID, tokenOf } from "./_auth.js";
 import { HIDE_AFTER_REPORTS, loadModeration, MOD } from "./_moderacao.js";
 import { getRedis } from "./_redis.js";
+import { ipDe } from "./_seguranca.js";
 
 /**
  * /api/admin — painel de moderação (só para os e-mails em ADMIN_EMAIL, confirmados).
@@ -10,6 +11,8 @@ import { getRedis } from "./_redis.js";
  * POST { acao, chave?, id?, handle?, uid? }:
  *   "liberar" (volta para a vitrine e não some mais com denúncias), "ocultar" (esconde de vez),
  *   "ignorar" (tira da lista), "bloquear" (tira o perfil público e impede de voltar), "desbloquear".
+ * GET ?backup=1: baixa uma cópia de todos os dados do Dex Lab no Redis (menos fotos enviadas e contadores).
+ * Toda ação fica no registro, e toda tentativa de entrar no painel sem ser dono fica em "tentativas".
  */
 
 type Report = { id: string; handle?: string; time?: string; desafio?: string; motivo: string; em: string };
@@ -28,8 +31,13 @@ async function guard(request: Request) {
   if (!redis || !PROJECT_ID) return { error: json({ erro: "Indisponível." }, 503) };
   const token = await tokenOf(request);
   if (!token) return { error: json({ erro: "Entre com sua conta." }, 401) };
-  if (!isAdmin(token)) return { error: json({ erro: "Só o dono do app pode ver esta página." }, 403) };
-  return { redis };
+  if (!isAdmin(token)) {
+    // Guarda quem tentou entrar no painel sem ser dono (pista de invasão).
+    await redis.lpush(K_TRIES, JSON.stringify({ email: token.email, uid: token.uid, ip: ipDe(request), em: new Date().toISOString() }));
+    await redis.ltrim(K_TRIES, 0, 99);
+    return { error: json({ erro: "Só o dono do app pode ver esta página." }, 403) };
+  }
+  return { redis, token };
 }
 
 /** Acha o dono e o time denunciado. */
@@ -68,11 +76,14 @@ export async function GET(request: Request) {
   const g = await guard(request);
   if (g.error) return g.error;
   const redis = g.redis;
+  if (new URL(request.url).searchParams.has("backup")) return backup(redis, g.token.email);
 
-  const [rawReports, mod, resolved] = await Promise.all([
+  const [rawReports, mod, resolved, rawLog, rawTries] = await Promise.all([
     redis.lrange(K_REPORTS, 0, 299),
     loadModeration(redis),
     redis.hgetall<Record<string, number>>(MOD.resolved),
+    redis.lrange(K_LOG, 0, 49),
+    redis.lrange(K_TRIES, 0, 19),
   ]);
   const groups = new Map<string, { chave: string; report: Report; motivos: Record<string, number>; total: number; ultima: string }>();
   for (const raw of rawReports) {
@@ -112,10 +123,73 @@ export async function GET(request: Request) {
   const blockedProfiles = blockedUids.length ? await redis.mget<unknown[]>(...blockedUids.map((u) => `dexlab:mod:bloqueado:${u}`)) : [];
   const bloqueados = blockedUids.map((uid, i) => ({ uid, ...(parse<{ handle: string; name: string; em: string }>(blockedProfiles[i]) ?? { handle: "", name: "", em: "" }) }));
 
-  return json({ denuncias: items, bloqueados });
+  const registro = rawLog.flatMap((raw) => parse<LogEntry>(raw) ?? []);
+  const tentativas = rawTries.flatMap((raw) => parse<{ email: string | null; ip: string; em: string }>(raw) ?? []);
+  const travado = ["1", "true", "sim", "on"].includes((process.env.SOMENTE_LEITURA ?? "").trim().toLowerCase());
+  return json({ denuncias: items, bloqueados, registro, tentativas, travado });
 }
 
 const K_REPORTS = "dexlab:denuncias";
+const K_LOG = "dexlab:admin:registro";
+const K_TRIES = "dexlab:admin:tentativas";
+type LogEntry = { acao: string; quem: string | null; alvo: string | null; em: string };
+
+// Fora do backup: fotos (grandes; a pessoa envia de novo) e contadores que expiram sozinhos.
+const SKIP = [/^dexlab:avatar:/, /^dexlab:limite:/, /^dexlab:ia:/, /^dexlab:denuncia-anonima:/, /^dexlab:vitrine:copiou:/];
+
+/** Cópia de todos os dados do Dex Lab, para baixar e guardar (e restaurar se algo for apagado). */
+async function backup(redis: Redis, quem: string | null) {
+  const keys: string[] = [];
+  let cursor: string | number = 0;
+  do {
+    const [next, batch]: [string | number, string[]] = await redis.scan(cursor, { match: "dexlab:*", count: 500 });
+    keys.push(...batch.filter((k) => !SKIP.some((re) => re.test(k))));
+    cursor = next;
+  } while (String(cursor) !== "0");
+  keys.sort();
+
+  const dados: Record<string, { tipo: string; valor: unknown; expira?: number }> = {};
+  for (let i = 0; i < keys.length; i += 50) {
+    const lote = keys.slice(i, i + 50);
+    const tipos = await Promise.all(lote.map((k) => redis.type(k)));
+    const ttls = await Promise.all(lote.map((k) => redis.ttl(k)));
+    const valores = await Promise.all(
+      lote.map((k, j) => {
+        switch (tipos[j]) {
+          case "string":
+            return redis.get(k);
+          case "set":
+            return redis.smembers(k);
+          case "hash":
+            return redis.hgetall(k);
+          case "list":
+            return redis.lrange(k, 0, -1);
+          case "zset":
+            return redis.zrange(k, 0, -1, { withScores: true });
+          default:
+            return Promise.resolve(null);
+        }
+      }),
+    );
+    lote.forEach((k, j) => {
+      dados[k] = { tipo: tipos[j], valor: valores[j], ...(ttls[j] > 0 ? { expira: ttls[j] } : {}) };
+    });
+  }
+  await log(redis, { acao: "backup", quem, alvo: `${keys.length} chaves`, em: new Date().toISOString() });
+  const dia = new Date().toISOString().slice(0, 10);
+  return new Response(JSON.stringify({ geradoEm: new Date().toISOString(), chaves: keys.length, dados }), {
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "content-disposition": `attachment; filename="dexlab-backup-${dia}.json"`,
+      "cache-control": "no-store",
+    },
+  });
+}
+
+async function log(redis: Redis, entry: LogEntry) {
+  await redis.lpush(K_LOG, JSON.stringify(entry));
+  await redis.ltrim(K_LOG, 0, 499);
+}
 
 export async function POST(request: Request) {
   const g = await guard(request);
@@ -127,20 +201,25 @@ export async function POST(request: Request) {
   } catch {
     return json({ erro: "Dados inválidos." }, 400);
   }
+  // Toda ação que deu certo vai para o registro (quem fez, o quê, em quem e quando).
+  const ok = async () => {
+    await log(redis, { acao: String(body.acao), quem: g.token.email, alvo: body.uid ?? body.handle ?? body.id ?? body.chave ?? null, em: new Date().toISOString() });
+    return json({ ok: true });
+  };
   const resolve = () => (body.chave ? redis.hset(MOD.resolved, { [body.chave]: Number(body.total) || 1 }) : Promise.resolve(0));
 
   switch (body.acao) {
     case "liberar":
       if (!body.id) break;
       await Promise.all([redis.sadd(MOD.cleared, body.id), redis.srem(MOD.hidden, body.id), resolve()]);
-      return json({ ok: true });
+      return ok();
     case "ocultar":
       if (!body.id) break;
       await Promise.all([redis.sadd(MOD.hidden, body.id), redis.srem(MOD.cleared, body.id), resolve()]);
-      return json({ ok: true });
+      return ok();
     case "ignorar":
       await resolve();
-      return json({ ok: true });
+      return ok();
     case "bloquear": {
       const uid = body.uid ?? (body.handle ? await redis.get<string>(`dexlab:perfil:nome:${body.handle.toLowerCase()}`) : null);
       if (!uid) return json({ erro: "Conta não encontrada." }, 404);
@@ -159,12 +238,12 @@ export async function POST(request: Request) {
       } while (String(cursor) !== "0");
       await Promise.all(keys.map((k) => redis.hdel(k, uid)));
       await resolve();
-      return json({ ok: true });
+      return ok();
     }
     case "desbloquear":
       if (!body.uid) break;
       await Promise.all([redis.srem(MOD.blocked, body.uid), redis.del(`dexlab:mod:bloqueado:${body.uid}`)]);
-      return json({ ok: true });
+      return ok();
   }
   return json({ erro: "Ação inválida." }, 400);
 }

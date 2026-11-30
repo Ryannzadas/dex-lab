@@ -7,6 +7,7 @@ import { TYPE_INFO, type TypeName } from "../src/lib/types.js";
 import { isOffensive } from "./_filtro.js";
 import { isBlocked } from "./_moderacao.js";
 import { getRedis } from "./_redis.js";
+import { fotoSegura } from "./_seguranca.js";
 
 /**
  * /api/og — imagem de prévia (1200×630) para links compartilhados.
@@ -75,8 +76,10 @@ async function fetchFont(weight: number, _text: string) {
 
 /** Foto do perfil, se for um formato que o gerador entende (PNG/JPEG). */
 async function usablePhoto(photo: string | null, origin: string) {
-  if (!photo) return null;
-  const url = new URL(photo, origin).toString();
+  // Só busca foto de lugar confiável (nunca um link qualquer escolhido pela pessoa).
+  const safe = fotoSegura(photo, new URL(origin).host);
+  if (!safe) return null;
+  const url = new URL(safe).toString();
   if (url.includes("PokeAPI/sprites") || url.includes("googleusercontent.com")) return url;
   try {
     const res = await fetch(url, { method: "HEAD" });

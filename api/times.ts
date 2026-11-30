@@ -1,6 +1,7 @@
 import { mergeSync, type SyncData } from "../src/lib/sync-merge.js";
 import { json, PROJECT_ID, userIdOf } from "./_auth.js";
 import { getRedis } from "./_redis.js";
+import { limitar, travado } from "./_seguranca.js";
 
 /**
  * /api/times — times salvos na nuvem de quem entrou com a conta (login pelo Firebase).
@@ -26,6 +27,9 @@ async function handle(request: Request): Promise<Response> {
   if (request.method === "GET") {
     return json(readStored(await redis.get(key)));
   }
+
+  const parado = travado() ?? (await limitar(redis, "times", userId, 120, 3600));
+  if (parado) return parado;
 
   if (request.method === "DELETE") {
     await redis.del(key);

@@ -4,6 +4,7 @@ import { json, PROJECT_ID, tokenOf } from "./_auth.js";
 import { isOffensive } from "./_filtro.js";
 import { isBlocked, isHidden, loadModeration, type Moderation } from "./_moderacao.js";
 import { getRedis } from "./_redis.js";
+import { fotoSegura, ipDe, limitar, travado } from "./_seguranca.js";
 
 /**
  * /api/desafio — desafio da semana.
@@ -138,8 +139,10 @@ export async function GET(request: Request) {
   const mod = await loadModeration(redis);
   await settleChampions(redis, index, mod).catch(() => {});
   const [list, campeoes] = await Promise.all([ranked(redis, week, mod), champions(redis, mod)]);
-  const entradas = list.map(({ uid: _uid, ...e }) => e);
-  return Response.json({ desafio, entradas, campeoes }, { headers: { "cache-control": "public, s-maxage=20, stale-while-revalidate=120" } });
+  const host = new URL(request.url).host;
+  const entradas = list.map(({ uid: _uid, ...e }) => ({ ...e, photo: fotoSegura(e.photo, host) }));
+  const seguros = campeoes.map((c) => ({ ...c, photo: fotoSegura(c.photo, host) }));
+  return Response.json({ desafio, entradas, campeoes: seguros }, { headers: { "cache-control": "public, s-maxage=20, stale-while-revalidate=120" } });
 }
 
 export async function POST(request: Request) {
@@ -153,6 +156,8 @@ export async function POST(request: Request) {
     return json({ erro: "Dados inválidos." }, 400);
   }
   const token = await tokenOf(request);
+  const parado = travado() ?? (await limitar(redis, "desafio", token?.uid ?? ipDe(request), 120, 3600));
+  if (parado) return parado;
 
   if (body.acao === "participar") {
     if (!token) return json({ erro: "Entre com sua conta para participar." }, 401);
@@ -214,10 +219,14 @@ export async function POST(request: Request) {
 
   if (body.acao === "denunciar") {
     const motivo = ["ofensivo", "spam", "outro"].includes(String(body.motivo)) ? String(body.motivo) : "outro";
-    const who = token?.uid ?? (request.headers.get("x-forwarded-for") ?? "anon").split(",")[0].trim();
-    if ((await redis.sadd(K.reporters(week, wanted), who)) === 1) {
-      await redis.expire(K.reporters(week, wanted), KEEP);
-      await redis.lpush(K.reports, JSON.stringify({ desafio: week, id: wanted, motivo, em: new Date().toISOString() }));
+    // Só denúncia de conta conta para esconder o time sozinho (sem login, dá para trocar de internet e denunciar de novo).
+    // Sem login, a denúncia vai só para a lista do painel, uma por internet por dia.
+    const nova = token
+      ? (await redis.sadd(K.reporters(week, wanted), token.uid)) === 1
+      : !!(await redis.set(`dexlab:denuncia-anonima:${ipDe(request)}:${wanted}`, 1, { nx: true, ex: 86400 }));
+    if (nova) {
+      if (token) await redis.expire(K.reporters(week, wanted), KEEP);
+      await redis.lpush(K.reports, JSON.stringify({ desafio: week, id: wanted, motivo, conta: !!token, em: new Date().toISOString() }));
       await redis.ltrim(K.reports, 0, 499);
     }
     return json({ ok: true });

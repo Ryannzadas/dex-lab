@@ -3,6 +3,7 @@ import { json, PROJECT_ID, tokenOf } from "./_auth.js";
 import { isOffensive } from "./_filtro.js";
 import { isBlocked } from "./_moderacao.js";
 import { getRedis } from "./_redis.js";
+import { fotoSegura, limitar, travado } from "./_seguranca.js";
 
 /**
  * /api/perfil — perfil público (dex-lab.vercel.app/u/<nome>).
@@ -47,7 +48,7 @@ export async function GET(request: Request) {
       .map((id) => byId.get(id))
       .filter((t) => !!t && t.members.length > 0)
       .map((t) => ({ name: t!.name, game: t!.game ?? null, members: t!.members }));
-    const body: PublicProfile = { handle: stored.handle, name: stored.name, photo: stored.photo, bio: stored.bio, since: stored.since, teams, seguidores, titulos };
+    const body: PublicProfile = { handle: stored.handle, name: stored.name, photo: fotoSegura(stored.photo, new URL(request.url).host), bio: stored.bio, since: stored.since, teams, seguidores, titulos };
     return Response.json(body, { headers: { "cache-control": "public, s-maxage=30, stale-while-revalidate=300" } });
   }
 
@@ -63,6 +64,8 @@ export async function PUT(request: Request) {
   if (!token) return json({ erro: "Entre com sua conta." }, 401);
   if (!token.emailVerified) return json({ erro: "Confirme seu e-mail antes de publicar o perfil." }, 403);
   if (await isBlocked(redis, token.uid)) return json({ erro: "Sua conta não pode ter perfil público." }, 403);
+  const parado = travado() ?? (await limitar(redis, "perfil", token.uid, 30, 3600));
+  if (parado) return parado;
 
   let body: Record<string, unknown>;
   try {
@@ -77,7 +80,9 @@ export async function PUT(request: Request) {
   if (!HANDLE_RE.test(handle)) return json({ erro: "O nome do link precisa ter de 3 a 20 letras, números, - ou _." }, 400);
   if (RESERVED.has(handle)) return json({ erro: "Esse nome é reservado. Escolha outro." }, 409);
   if (isOffensive(handle, text(body.bio, 160), text(body.name, 40))) return json({ erro: "Tire os palavrões do nome, do link ou do texto." }, 400);
-  const photo = typeof body.photo === "string" && /^https:\/\//.test(body.photo) ? body.photo.slice(0, 500) : null;
+  // Só foto de lugar confiável; a enviada ao Dex Lab tem de ser desta conta.
+  let photo = fotoSegura(body.photo, new URL(request.url).host);
+  if (photo?.includes("/api/avatar?") && new URL(photo).searchParams.get("u") !== token.uid) photo = null;
   const teams = Array.isArray(body.teams) ? body.teams.filter((t): t is string => typeof t === "string").slice(0, 30) : [];
 
   const previous = parse<Stored>(await redis.get(ownKey(token.uid)));
@@ -107,6 +112,8 @@ export async function DELETE(request: Request) {
   if (!redis || !PROJECT_ID) return json({ erro: "Perfis não configurados." }, 503);
   const token = await tokenOf(request);
   if (!token) return json({ erro: "Entre com sua conta." }, 401);
+  const parado = travado();
+  if (parado) return parado;
   const previous = parse<Stored>(await redis.get(ownKey(token.uid)));
   if (previous?.handle) await redis.del(handleKey(previous.handle));
   await redis.del(ownKey(token.uid));

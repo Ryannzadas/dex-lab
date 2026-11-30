@@ -524,7 +524,20 @@ function slug(text: string) {
 }
 
 const publicName = (user: User) => user.displayName.trim().slice(0, 40) || "Treinador";
-const publicPhoto = (user: User) => (user.photo?.startsWith("https://") ? user.photo : null);
+/** Só vai para o perfil público a foto de lugar confiável (a mesma regra do servidor, em api/_seguranca.ts). */
+const publicPhoto = (user: User) => {
+  try {
+    const url = new URL(user.photo ?? "");
+    if (url.protocol !== "https:") return null;
+    const ok =
+      url.hostname.endsWith(".googleusercontent.com") ||
+      (url.hostname === "raw.githubusercontent.com" && url.pathname.startsWith("/PokeAPI/sprites/")) ||
+      (url.host === window.location.host && url.pathname === "/api/avatar" && url.searchParams.get("u") === user.uid);
+    return ok ? user.photo : null;
+  } catch {
+    return null;
+  }
+};
 
 function PublicProfileSection({
   user,

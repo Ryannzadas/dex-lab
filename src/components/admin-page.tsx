@@ -19,7 +19,10 @@ type Item = {
 };
 type Blocked = { uid: string; handle: string; name: string; em: string };
 type Diag = { email: string | null; verificado: boolean; configurado: boolean };
-type State = { status: "carregando" | "erro" } | { status: "proibido"; diag: Diag | null } | { status: "ok"; denuncias: Item[]; bloqueados: Blocked[] };
+type LogEntry = { acao: string; quem: string | null; alvo: string | null; em: string };
+type Try = { email: string | null; ip: string; em: string };
+type Painel = { denuncias: Item[]; bloqueados: Blocked[]; registro: LogEntry[]; tentativas: Try[]; travado: boolean };
+type State = { status: "carregando" | "erro" } | { status: "proibido"; diag: Diag | null } | ({ status: "ok" } & Painel);
 
 async function fetchAdmin(session: NonNullable<CloudSession>): Promise<State> {
   try {
@@ -29,13 +32,22 @@ async function fetchAdmin(session: NonNullable<CloudSession>): Promise<State> {
       return { status: "proibido", diag: me.ok ? ((await me.json()) as Diag) : null };
     }
     if (!res.ok) return { status: "erro" };
-    return { status: "ok", ...((await res.json()) as { denuncias: Item[]; bloqueados: Blocked[] }) };
+    return { status: "ok", ...((await res.json()) as Painel) };
   } catch {
     return { status: "erro" };
   }
 }
 
 const MOTIVO: Record<string, string> = { ofensivo: "ofensivo", spam: "spam", outro: "outro" };
+const ACAO: Record<string, string> = {
+  liberar: "Liberou",
+  ocultar: "Escondeu de vez",
+  ignorar: "Ignorou",
+  bloquear: "Bloqueou",
+  desbloquear: "Desbloqueou",
+  backup: "Baixou backup",
+};
+const dataHora = (iso: string) => new Date(iso).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
 
 /** /admin — moderação da vitrine e do desafio (só para o dono do app). */
 export default function AdminPage() {
@@ -81,6 +93,29 @@ export default function AdminPage() {
     }
   };
 
+  // Baixa a cópia de todos os dados (guarde num lugar seguro: tem e-mails e times de todo mundo).
+  const downloadBackup = async () => {
+    if (!session) return;
+    setBusy("backup");
+    setNotice(null);
+    try {
+      const res = await fetch("/api/admin?backup=1", { headers: { authorization: `Bearer ${await session.getToken()}` }, cache: "no-store" });
+      if (!res.ok) throw new Error("Não deu para gerar o backup agora.");
+      const blob = await res.blob();
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = `dexlab-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      link.click();
+      URL.revokeObjectURL(link.href);
+      setNotice("Backup baixado. Guarde o arquivo fora do computador também (Google Drive, pendrive).");
+      setReload((n) => n + 1);
+    } catch (e) {
+      setNotice((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   return (
     <div className="relative flex min-h-dvh flex-col">
       <header className="safe-top relative z-10 px-4 pt-3 pb-3 sm:px-6">
@@ -103,7 +138,7 @@ export default function AdminPage() {
         <p className="font-mono text-[11px] tracking-[0.18em] text-muted uppercase">{"{ só pra você }"}</p>
         <h1 className="mt-1 font-display text-3xl font-bold tracking-tight">Moderação</h1>
         <p className="mt-2 max-w-2xl text-sm text-muted">
-          Denúncias da vitrine e do desafio. Um time com {3} denúncias de pessoas diferentes some sozinho até você decidir.
+          Denúncias da vitrine e do desafio. Um time com {3} denúncias de contas diferentes some sozinho até você decidir. Denúncias sem login só aparecem aqui.
         </p>
 
         {notice && (
@@ -136,6 +171,21 @@ export default function AdminPage() {
 
           {session && state.status === "ok" && (
             <>
+              {state.travado && (
+                <p role="alert" className="mb-6 rounded-2xl border border-amber-500/50 bg-amber-500/10 px-4 py-3 text-sm">
+                  <b>Modo trava ligado.</b> O site está só para leitura: ninguém salva, curte, denuncia nem usa a IA. Para destravar, apague a variável{" "}
+                  <code className="font-mono">SOMENTE_LEITURA</code> na Vercel e publique de novo.
+                </p>
+              )}
+              <div className="mb-8 flex flex-wrap items-center gap-3 rounded-2xl border border-line bg-surface p-4 text-sm">
+                <span className="flex-1">
+                  <b>Backup</b> · baixa uma cópia de perfis, times, curtidas, desafios e moderação (sem as fotos enviadas).
+                </span>
+                <AdminButton disabled={!!busy} onClick={() => void downloadBackup()}>
+                  {busy === "backup" ? "Gerando…" : "Baixar backup"}
+                </AdminButton>
+              </div>
+
               <h2 className="mb-3 font-semibold">
                 Denúncias abertas <span className="font-mono text-muted">({state.denuncias.length})</span>
               </h2>
@@ -223,6 +273,37 @@ export default function AdminPage() {
                       <AdminButton disabled={!!busy} onClick={() => void act(b.uid, { acao: "desbloquear", uid: b.uid }, "Desbloqueado. A pessoa pode criar o perfil de novo.")}>
                         Desbloquear
                       </AdminButton>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <h2 className="mt-10 mb-3 font-semibold">
+                Tentativas de entrar no painel <span className="font-mono text-muted">({state.tentativas.length})</span>
+              </h2>
+              {state.tentativas.length === 0 ? (
+                <p className="text-sm text-muted">Ninguém além de você tentou abrir esta página.</p>
+              ) : (
+                <ul className="grid gap-1.5 text-sm">
+                  {state.tentativas.map((t, i) => (
+                    <li key={i} className="rounded-xl border border-rose-500/30 px-3 py-2">
+                      <span className="font-mono">{t.email ?? "(sem e-mail)"}</span> <span className="text-muted">· IP {t.ip} · {dataHora(t.em)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <h2 className="mt-10 mb-3 font-semibold">Registro de ações</h2>
+              {state.registro.length === 0 ? (
+                <p className="text-sm text-muted">Nenhuma ação ainda.</p>
+              ) : (
+                <ul className="grid gap-1 text-sm">
+                  {state.registro.map((r, i) => (
+                    <li key={i} className="flex flex-wrap gap-x-2 border-b border-line py-1.5">
+                      <span className="text-muted">{dataHora(r.em)}</span>
+                      <b>{ACAO[r.acao] ?? r.acao}</b>
+                      {r.alvo && <span className="font-mono text-xs text-muted">{r.alvo}</span>}
+                      <span className="text-muted">· {r.quem ?? "?"}</span>
                     </li>
                   ))}
                 </ul>

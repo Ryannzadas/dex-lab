@@ -283,7 +283,10 @@ function AllTeams({ loginAvailable, teams }: { loginAvailable: boolean; teams: T
                 window.location.href = teamLink(e.team);
               }}
               onReport={(motivo) => {
-                void post({ acao: "denunciar", handle: e.handle, id: e.id, motivo }).catch(() => {});
+                // Com login, a denúncia conta para esconder o time; sem login, só vai para a moderação.
+                void (session?.getToken() ?? Promise.resolve(null))
+                  .then((token) => post({ acao: "denunciar", handle: e.handle, id: e.id, motivo }, token))
+                  .catch(() => {});
                 setEntries((list) => (list ?? []).filter((x) => x.id !== e.id));
                 setNotice("Obrigado. O time saiu da sua vitrine e vamos dar uma olhada.");
               }}

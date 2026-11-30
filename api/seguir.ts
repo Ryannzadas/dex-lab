@@ -1,5 +1,6 @@
 import { json, PROJECT_ID, tokenOf } from "./_auth.js";
 import { getRedis } from "./_redis.js";
+import { limitar, travado } from "./_seguranca.js";
 
 /**
  * /api/seguir — seguir treinadores (pelo perfil público).
@@ -34,6 +35,8 @@ export async function POST(request: Request) {
   if (!redis || !PROJECT_ID) return json({ erro: "Indisponível." }, 503);
   const token = await tokenOf(request);
   if (!token) return json({ erro: "Entre com sua conta para seguir." }, 401);
+  const parado = travado() ?? (await limitar(redis, "seguir", token.uid, 100, 3600));
+  if (parado) return parado;
   let handle = "";
   try {
     const body = (await request.json()) as { handle?: unknown };
@@ -60,6 +63,8 @@ export async function DELETE(request: Request) {
   if (!redis || !PROJECT_ID) return json({ erro: "Indisponível." }, 503);
   const token = await tokenOf(request);
   if (!token) return json({ erro: "Entre com sua conta." }, 401);
+  const parado = travado();
+  if (parado) return parado;
   const [following, followers] = await Promise.all([redis.smembers(K.following(token.uid)), redis.smembers(K.followers(token.uid))]);
   await Promise.all([
     ...following.map((uid) => redis.srem(K.followers(uid), token.uid)),

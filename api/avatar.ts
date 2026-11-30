@@ -1,5 +1,6 @@
 import { json, PROJECT_ID, userIdOf } from "./_auth.js";
 import { getRedis } from "./_redis.js";
+import { limitar, travado } from "./_seguranca.js";
 
 /**
  * /api/avatar — foto de perfil enviada pela pessoa (o Firebase Storage exige plano pago).
@@ -42,6 +43,8 @@ async function own(request: Request): Promise<{ uid: string; redis: NonNullable<
   if (!redis || !PROJECT_ID) return json({ erro: "Fotos não configuradas." }, 503);
   const uid = await userIdOf(request);
   if (!uid) return json({ erro: "Entre com sua conta." }, 401);
+  const parado = travado() ?? (await limitar(redis, "avatar", uid, 20, 86400));
+  if (parado) return parado;
   return { uid, redis };
 }
 

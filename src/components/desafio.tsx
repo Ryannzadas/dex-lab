@@ -169,7 +169,10 @@ export function DesafioView({ loginAvailable, teams, onTitle }: { loginAvailable
                 window.location.href = teamLink(e.team);
               }}
               onReport={(motivo) => {
-                void post({ acao: "denunciar", id: e.id, motivo }, null, "/api/desafio").catch(() => {});
+                // Com login, a denúncia conta para esconder o time; sem login, só vai para a moderação.
+                void (session?.getToken() ?? Promise.resolve(null))
+                  .then((token) => post({ acao: "denunciar", id: e.id, motivo }, token, "/api/desafio"))
+                  .catch(() => {});
                 setData((d) => d && { ...d, entradas: d.entradas.filter((x) => x.id !== e.id) });
                 setNotice("Obrigado. O time saiu da sua lista e vamos dar uma olhada.");
               }}

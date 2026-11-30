@@ -1,6 +1,7 @@
 import type { AiBuildRequest, AiBuildResponse } from "../src/lib/ai-build-types.js";
 import { AI_OUTPUT_JSON_SCHEMA, AiOutputSchema, RequestSchema, SYSTEM_PROMPT, sanitize, userMessage } from "./_build-ai.js";
 import { getRedis } from "./_redis.js";
+import { travado } from "./_seguranca.js";
 
 /**
  * POST /api/ajustar-build — a IA explica ou ajusta a build de um Pokémon.
@@ -74,6 +75,7 @@ type GroqResponse = {
 export async function POST(request: Request): Promise<Response> {
   const key = process.env.GROQ_API_KEY;
   if (!key) return reply({ ok: false, erro: "O assistente ainda não foi configurado neste site." }, 503);
+  if (travado()) return reply({ ok: false, erro: "O Dex Lab está em manutenção e só aceita consultas agora." }, 503);
 
   // Só aceita chamadas do próprio site.
   const origin = request.headers.get("origin");
