@@ -256,6 +256,7 @@ function TeamArc({
 }) {
   const n = ids.length;
   const [soundOn, setSoundOn] = useState(readSoundEnabled);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [armedIdx, setArmedIdx] = useState<number | null>(null);
   const [names, setNames] = useState<Record<number, string>>({
     1: "bulbasaur",
@@ -303,20 +304,40 @@ function TeamArc({
     return () => document.removeEventListener("pointerdown", onDocDown);
   }, [armedIdx]);
 
-  const getAudio = (id: number) => {
-    const canOgg = typeof Audio !== "undefined" && new Audio().canPlayType('audio/ogg; codecs="vorbis"') !== "";
+  // Limpa o aviso de bloqueio de autoplay no primeiro clique/toque/tecla na página.
+  useEffect(() => {
+    if (!autoplayBlocked) return;
+    const unlock = () => setAutoplayBlocked(false);
+    window.addEventListener("pointerdown", unlock, { once: true, passive: true });
+    window.addEventListener("keydown", unlock, { once: true });
+    return () => {
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
+    };
+  }, [autoplayBlocked]);
+
+  const cryCandidates = (id: number): string[] => {
+    const canOgg =
+      typeof Audio !== "undefined" &&
+      (new Audio().canPlayType('audio/ogg; codecs="vorbis"') !== "" || new Audio().canPlayType("audio/ogg") !== "");
     const slug = names[id];
-    const src = !canOgg && slug ? cryMp3Url(slug) : cryUrl(id);
+    const baseId =
+      id <= 1025
+        ? id
+        : Number(Object.entries(names).find(([k, v]) => Number(k) <= 1025 && slug?.startsWith(`${v}-`))?.[0] ?? id);
+    const mp3 = slug ? cryMp3Url(slug) : null;
+    const oggExact = cryUrl(id);
+    const oggBase = baseId !== id ? cryUrl(baseId) : null;
+
+    const list = canOgg ? [oggExact, oggBase, mp3] : [mp3, oggExact, oggBase];
+    return list.filter((u, i, arr): u is string => Boolean(u) && arr.indexOf(u) === i);
+  };
+
+  const getAudio = (src: string) => {
     let a = audioCache.get(src);
     if (!a) {
       a = new Audio(src);
       a.preload = "auto";
-      const fallback = slug ? cryMp3Url(slug) : null;
-      if (fallback && src !== fallback) {
-        a.onerror = () => {
-          if (a && a.src !== fallback) a.src = fallback;
-        };
-      }
       audioCache.set(src, a);
     }
     return a;
@@ -351,28 +372,45 @@ function TeamArc({
     if (!soundOn && !force) return;
     const now = performance.now();
     if (!force && lastPlayedRef.current.id === id && now - lastPlayedRef.current.t < 1500) return;
-    lastPlayedRef.current = { id, t: now };
+    const sources = cryCandidates(id);
+    if (sources.length === 0) return;
+
     stopCry(true);
-    try {
-      const a = getAudio(id);
-      a.volume = CRY_VOL;
+
+    const trySource = (index: number) => {
+      if (index >= sources.length) return;
+      const src = sources[index];
       try {
-        a.currentTime = 0;
-      } catch {
-        // ignora se ainda não carregou metadados
-      }
-      activeAudioRef.current = a;
-      const slug = names[id];
-      const fallback = slug ? cryMp3Url(slug) : null;
-      a.play().catch(() => {
-        if (fallback && a.src !== fallback) {
-          a.src = fallback;
-          a.play().catch(() => {});
+        const a = getAudio(src);
+        a.volume = CRY_VOL;
+        try {
+          a.currentTime = 0;
+        } catch {
+          // ignora se ainda não carregou metadados
         }
-      });
-    } catch {
-      // ignora
-    }
+        activeAudioRef.current = a;
+        a.play()
+          .then(() => {
+            lastPlayedRef.current = { id, t: performance.now() };
+            setAutoplayBlocked(false);
+          })
+          .catch((err: unknown) => {
+            const name = err instanceof Error ? err.name : "";
+            if (name === "NotAllowedError") {
+              setAutoplayBlocked(true);
+              return;
+            }
+            if (name === "AbortError") return;
+            // Erro de rede/codec: tenta a próxima fonte alternativa (ex.: MP3 ou espécie base).
+            audioCache.delete(src);
+            trySource(index + 1);
+          });
+      } catch {
+        trySource(index + 1);
+      }
+    };
+
+    trySource(0);
   };
 
   const scheduleCry = (id: number) => {
@@ -424,7 +462,12 @@ function TeamArc({
         className={`legend-fan${armedIdx !== null ? " has-armed" : ""}`}
         aria-label="Pokémon em destaque"
         onPointerEnter={() => {
-          if (soundOn) ids.forEach((id) => getAudio(id));
+          if (soundOn) {
+            ids.forEach((id) => {
+              const first = cryCandidates(id)[0];
+              if (first) getAudio(first);
+            });
+          }
         }}
         onPointerLeave={(e) => {
           if (e.pointerType === "mouse") stopCry();
@@ -459,7 +502,10 @@ function TeamArc({
                 className="legend-card"
                 onPointerDown={(e) => {
                   pointerTypeRef.current = e.pointerType;
-                  if (e.pointerType !== "mouse" && soundOn) getAudio(id);
+                  if (e.pointerType !== "mouse" && soundOn) {
+                    const first = cryCandidates(id)[0];
+                    if (first) getAudio(first);
+                  }
                 }}
                 onPointerEnter={(e) => {
                   if (e.pointerType === "mouse") scheduleCry(id);
@@ -534,7 +580,13 @@ function TeamArc({
               <path d="M11 5 6 9H3v6h3l5 4V5ZM22 9l-6 6M16 9l6 6" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           )}
-          <span>{soundOn ? "Som ligado" : "Som desligado"}</span>
+          <span>
+            {!soundOn
+              ? "Som desligado"
+              : autoplayBlocked
+                ? "Clique p/ liberar som"
+                : "Som ligado"}
+          </span>
         </button>
 
         {onReroll && (

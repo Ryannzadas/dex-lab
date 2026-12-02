@@ -19,20 +19,27 @@ export function CryButton({ pokemon }: { pokemon: Pokemon }) {
   const name = pokemonName(pokemon.name);
 
   const play = async () => {
-    try {
-      audioRef.current?.pause();
-      const canOgg = typeof Audio !== "undefined" && new Audio().canPlayType("audio/ogg") !== "";
-      const src = canOgg && pokemon.cry ? pokemon.cry : cryMp3Url(pokemon.name);
-      const audio = new Audio(src);
-      audio.volume = 0.2; // os gritos vêm bem altos nos arquivos originais
-      audioRef.current = audio;
-      audio.onended = () => setState("idle");
-      setState("playing");
-      await audio.play();
-    } catch {
-      setState("error");
-      setTimeout(() => setState("idle"), 2600);
+    audioRef.current?.pause();
+    const canOgg = typeof Audio !== "undefined" && new Audio().canPlayType("audio/ogg") !== "";
+    const mp3 = cryMp3Url(pokemon.name);
+    const sources = canOgg && pokemon.cry ? [pokemon.cry, mp3] : [mp3, pokemon.cry].filter((s): s is string => Boolean(s));
+
+    for (const src of sources) {
+      try {
+        const audio = new Audio(src);
+        audio.volume = 0.2; // os gritos vêm bem altos nos arquivos originais
+        audioRef.current = audio;
+        audio.onended = () => setState("idle");
+        setState("playing");
+        await audio.play();
+        return;
+      } catch {
+        // tenta a fonte alternativa (.mp3 / .ogg)
+      }
     }
+
+    setState("error");
+    setTimeout(() => setState("idle"), 2600);
   };
 
   return (
