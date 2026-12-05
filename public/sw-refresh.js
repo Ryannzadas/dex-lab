@@ -11,3 +11,13 @@ self.addEventListener("activate", (event) => {
     }),
   );
 });
+
+// Aviso no celular do dono (tentativa de entrar no painel).
+self.addEventListener("push", (event) => {
+  const d = event.data ? event.data.json() : {};
+  event.waitUntil(self.registration.showNotification(d.titulo || "Dex Lab", { body: d.corpo || "", icon: "/pwa-192x192.png", data: { url: d.url || "/" } }));
+});
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  event.waitUntil(self.clients.openWindow(event.notification.data?.url || "/"));
+});

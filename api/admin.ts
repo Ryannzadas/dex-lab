@@ -1,5 +1,6 @@
 import type { SyncData } from "../src/lib/sync-merge.js";
 import { adminEmails, isAdmin, json, PROJECT_ID, tokenOf } from "./_auth.js";
+import { avisarTentativa, chavePublica, inscreverAviso, inscricaoEsquema } from "./_aviso.js";
 import { HIDE_AFTER_REPORTS, loadModeration, MOD } from "./_moderacao.js";
 import { getRedis } from "./_redis.js";
 import { ipDe } from "./_seguranca.js";
@@ -10,7 +11,8 @@ import { ipDe } from "./_seguranca.js";
  * GET: denúncias agrupadas por time, com o time, os motivos e a situação; contas bloqueadas.
  * POST { acao, chave?, id?, handle?, uid? }:
  *   "liberar" (volta para a vitrine e não some mais com denúncias), "ocultar" (esconde de vez),
- *   "ignorar" (tira da lista), "bloquear" (tira o perfil público e impede de voltar), "desbloquear".
+ *   "ignorar" (tira da lista), "bloquear" (tira o perfil público e impede de voltar), "desbloquear",
+ *   "avisos" { inscricao } (este aparelho recebe aviso no celular quando alguém tenta entrar no painel).
  * GET ?backup=1: baixa uma cópia de todos os dados do Dex Lab no Redis (menos fotos enviadas e contadores).
  * Toda ação fica no registro, e toda tentativa de entrar no painel sem ser dono fica em "tentativas".
  */
@@ -35,6 +37,7 @@ async function guard(request: Request) {
     // Guarda quem tentou entrar no painel sem ser dono (pista de invasão).
     await redis.lpush(K_TRIES, JSON.stringify({ email: token.email, uid: token.uid, ip: ipDe(request), em: new Date().toISOString() }));
     await redis.ltrim(K_TRIES, 0, 99);
+    await avisarTentativa(redis, { uid: token.uid, email: token.email, ip: ipDe(request) });
     return { error: json({ erro: "Só o dono do app pode ver esta página." }, 403) };
   }
   return { redis, token };
@@ -126,7 +129,7 @@ export async function GET(request: Request) {
   const registro = rawLog.flatMap((raw) => parse<LogEntry>(raw) ?? []);
   const tentativas = rawTries.flatMap((raw) => parse<{ email: string | null; ip: string; em: string }>(raw) ?? []);
   const travado = ["1", "true", "sim", "on"].includes((process.env.SOMENTE_LEITURA ?? "").trim().toLowerCase());
-  return json({ denuncias: items, bloqueados, registro, tentativas, travado });
+  return json({ denuncias: items, bloqueados, registro, tentativas, travado, vapid: chavePublica() });
 }
 
 const K_REPORTS = "dexlab:denuncias";
@@ -195,7 +198,7 @@ export async function POST(request: Request) {
   const g = await guard(request);
   if (g.error) return g.error;
   const redis = g.redis;
-  let body: { acao?: string; chave?: string; id?: string; handle?: string; uid?: string; total?: number };
+  let body: { acao?: string; chave?: string; id?: string; handle?: string; uid?: string; total?: number; inscricao?: unknown };
   try {
     body = (await request.json()) as typeof body;
   } catch {
@@ -209,6 +212,14 @@ export async function POST(request: Request) {
   const resolve = () => (body.chave ? redis.hset(MOD.resolved, { [body.chave]: Number(body.total) || 1 }) : Promise.resolve(0));
 
   switch (body.acao) {
+    case "avisos": {
+      // Este aparelho passa a receber aviso de tentativa de entrar no painel.
+      const p = inscricaoEsquema.safeParse(body.inscricao);
+      if (!p.success) break;
+      await inscreverAviso(redis, p.data);
+      await log(redis, { acao: "avisos", quem: g.token.email, alvo: null, em: new Date().toISOString() });
+      return json({ ok: true });
+    }
     case "liberar":
       if (!body.id) break;
       await Promise.all([redis.sadd(MOD.cleared, body.id), redis.srem(MOD.hidden, body.id), resolve()]);

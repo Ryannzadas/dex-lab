@@ -21,7 +21,7 @@ type Blocked = { uid: string; handle: string; name: string; em: string };
 type Diag = { email: string | null; verificado: boolean; configurado: boolean };
 type LogEntry = { acao: string; quem: string | null; alvo: string | null; em: string };
 type Try = { email: string | null; ip: string; em: string };
-type Painel = { denuncias: Item[]; bloqueados: Blocked[]; registro: LogEntry[]; tentativas: Try[]; travado: boolean };
+type Painel = { denuncias: Item[]; bloqueados: Blocked[]; registro: LogEntry[]; tentativas: Try[]; travado: boolean; vapid: string | null };
 type State = { status: "carregando" | "erro" } | { status: "proibido"; diag: Diag | null } | ({ status: "ok" } & Painel);
 
 async function fetchAdmin(session: NonNullable<CloudSession>): Promise<State> {
@@ -91,6 +91,16 @@ export default function AdminPage() {
     } finally {
       setBusy(null);
     }
+  };
+
+  // Este aparelho passa a receber aviso quando alguém tenta entrar no painel.
+  const ativarAvisos = async (vapid: string) => {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window)) return setNotice("Este navegador não recebe avisos. No iPhone, instale o Dex Lab na tela inicial primeiro.");
+    if ((await Notification.requestPermission()) !== "granted") return setNotice("Permita as notificações do Dex Lab para receber os avisos.");
+    const reg = await navigator.serviceWorker.ready;
+    const chave = Uint8Array.from(atob(vapid.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(vapid.length / 4) * 4, "=")), (c) => c.charCodeAt(0));
+    const inscricao = (await reg.pushManager.getSubscription()) ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: chave }));
+    await act("avisos", { acao: "avisos", inscricao: inscricao.toJSON() }, "Pronto: este aparelho vai receber um aviso quando alguém tentar entrar no painel.");
   };
 
   // Baixa a cópia de todos os dados (guarde num lugar seguro: tem e-mails e times de todo mundo).
@@ -185,6 +195,16 @@ export default function AdminPage() {
                   {busy === "backup" ? "Gerando…" : "Baixar backup"}
                 </AdminButton>
               </div>
+              {state.vapid && (
+                <div className="mb-8 flex flex-wrap items-center gap-3 rounded-2xl border border-line bg-surface p-4 text-sm">
+                  <span className="flex-1">
+                    <b>Aviso no celular</b> · avisa quando alguém com conta tenta entrar neste painel (no máximo 1 aviso por conta por hora).
+                  </span>
+                  <AdminButton disabled={!!busy} onClick={() => void ativarAvisos(state.vapid!)}>
+                    {busy === "avisos" ? "Ativando…" : "Avisar neste aparelho"}
+                  </AdminButton>
+                </div>
+              )}
 
               <h2 className="mb-3 font-semibold">
                 Denúncias abertas <span className="font-mono text-muted">({state.denuncias.length})</span>
