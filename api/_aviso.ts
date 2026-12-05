@@ -1,4 +1,4 @@
-import webpush from "web-push";
+import * as webpush from "web-push";
 import { z } from "zod";
 import type { getRedis } from "./_redis.js";
 
